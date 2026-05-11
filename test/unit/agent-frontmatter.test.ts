@@ -539,7 +539,7 @@ Review
 });
 
 describe("project agent directory discovery", () => {
-	it("discovers project agents from both .agents and .pi/agents", () => {
+	it("discovers project agents from .pi/agents and ignores legacy .agents files", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-project-agent-dirs-"));
 		tempDirs.push(dir);
 		fs.mkdirSync(path.join(dir, ".agents", "skills"), { recursive: true });
@@ -560,12 +560,43 @@ Canonical prompt
 `, "utf-8");
 
 		const result = discoverAgents(dir, "project");
-		assert.ok(result.agents.find((agent) => agent.name === "legacy" && agent.filePath === path.join(dir, ".agents", "legacy.md")));
+		assert.equal(result.agents.some((agent) => agent.name === "legacy"), false);
 		assert.ok(result.agents.find((agent) => agent.name === "canonical" && agent.filePath === path.join(dir, ".pi", "agents", "canonical.md")));
 		assert.equal(result.projectAgentsDir, path.join(dir, ".pi", "agents"));
 	});
 
-	it("prefers .pi/agents over .agents on project agent name collisions", () => {
+	it("does not treat SKILL.md or skills subdirectories as agents", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-agent-skill-guard-"));
+		tempDirs.push(dir);
+		const agentsDir = path.join(dir, ".pi", "agents");
+		fs.mkdirSync(path.join(agentsDir, "skills", "doc"), { recursive: true });
+		fs.writeFileSync(path.join(agentsDir, "SKILL.md"), `---
+name: root-skill
+description: Root skill
+---
+
+Root skill prompt
+`, "utf-8");
+		fs.writeFileSync(path.join(agentsDir, "skills", "doc", "doc.md"), `---
+name: nested-skill
+description: Nested skill
+---
+
+Nested skill prompt
+`, "utf-8");
+		fs.writeFileSync(path.join(agentsDir, "actual.md"), `---
+name: actual
+description: Actual agent
+---
+
+Actual prompt
+`, "utf-8");
+
+		const result = discoverAgents(dir, "project");
+		assert.deepEqual(result.agents.map((agent) => agent.name).filter((name) => ["actual", "root-skill", "nested-skill"].includes(name)), ["actual"]);
+	});
+
+	it("ignores .agents files on project agent name collisions", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-project-agent-collision-"));
 		tempDirs.push(dir);
 		fs.mkdirSync(path.join(dir, ".agents"), { recursive: true });
@@ -592,7 +623,7 @@ Canonical prompt
 		assert.equal(shared.systemPrompt.trim(), "Canonical prompt");
 	});
 
-	it("uses the project root for the canonical project agent dir even when only .agents exists", () => {
+	it("does not treat .agents-only directories as project roots", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-project-agent-root-"));
 		tempDirs.push(dir);
 		const nested = path.join(dir, "packages", "app");
@@ -600,7 +631,7 @@ Canonical prompt
 		fs.mkdirSync(nested, { recursive: true });
 
 		const result = discoverAgentsAll(nested);
-		assert.equal(result.projectDir, path.join(dir, ".pi", "agents"));
+		assert.equal(result.projectDir, null);
 	});
 
 	it("discovers project chains from .pi/chains", () => {

@@ -177,14 +177,13 @@ agent with the same name only when you want a substantially different agent.
 
 Agent files can live in:
 - `~/.pi/agent/agents/**/*.md` — user scope
-- `.pi/agents/**/*.md` — canonical project scope
-- legacy `.agents/**/*.md` — still read for compatibility, but `.pi/agents/` wins on conflicts
+- `.pi/agents/**/*.md` — project scope
 
 Chains live in:
 - `~/.pi/agent/chains/**/*.chain.md` — user scope
 - `.pi/chains/**/*.chain.md` — project scope
 
-Discovery is recursive. `.chain.md` files do not define agents. Agents and chains can set optional frontmatter `package: code-analysis`; `name: scout` plus `package: code-analysis` registers as runtime name `code-analysis.scout` while serialization keeps `name` and `package` separate.
+Discovery is recursive only inside these agent/chain-specific directories. Legacy `.agents/**/*.md` files are not agents; `.agents/skills/**/SKILL.md` is reserved for skills and is handled by the skills system. `.chain.md`, `SKILL.md`, and files under a `skills/` subdirectory do not define agents. Agents and chains can set optional frontmatter `package: code-analysis`; `name: scout` plus `package: code-analysis` registers as runtime name `code-analysis.scout` while serialization keeps `name` and `package` separate.
 
 Precedence is by parsed runtime name:
 1. project scope

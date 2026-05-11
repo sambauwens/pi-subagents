@@ -1,4 +1,4 @@
-import { describe, test, before, after } from "node:test";
+import { describe, test, after } from "node:test";
 import * as assert from "node:assert";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -6,33 +6,40 @@ import * as path from "node:path";
 import { discoverAgents } from "../../src/agents/agents.ts";
 import { resolveSkillPath, clearSkillCache } from "../../src/agents/skills.ts";
 
-const tmpDir = path.join(os.tmpdir(), "pi-path-resolution-test");
-const cwdDir = path.join(tmpDir, "cwd");
+const tempDirs: string[] = [];
 
-const realHomeDir = os.homedir();
-const realUserAgentsDir = path.join(realHomeDir, ".agents");
-const userAgentsDirBackup = path.join(tmpDir, ".agents_backup");
+function makeTempDir(prefix: string): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	tempDirs.push(dir);
+	return dir;
+}
 
-before(() => {
-	fs.mkdirSync(cwdDir, { recursive: true });
-
-	if (fs.existsSync(realUserAgentsDir)) {
-		fs.cpSync(realUserAgentsDir, userAgentsDirBackup, { recursive: true });
+function withTempHome<T>(fn: (homeDir: string) => T): T {
+	const homeDir = makeTempDir("pi-path-resolution-home-");
+	const previousHome = process.env.HOME;
+	const previousUserProfile = process.env.USERPROFILE;
+	process.env.HOME = homeDir;
+	process.env.USERPROFILE = homeDir;
+	try {
+		return fn(homeDir);
+	} finally {
+		clearSkillCache();
+		if (previousHome === undefined) delete process.env.HOME;
+		else process.env.HOME = previousHome;
+		if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+		else process.env.USERPROFILE = previousUserProfile;
 	}
-});
+}
 
 after(() => {
-	if (fs.existsSync(userAgentsDirBackup)) {
-		fs.rmSync(realUserAgentsDir, { recursive: true, force: true });
-		fs.cpSync(userAgentsDirBackup, realUserAgentsDir, { recursive: true });
-	} else {
-		fs.rmSync(realUserAgentsDir, { recursive: true, force: true });
+	for (const dir of tempDirs.splice(0)) {
+		fs.rmSync(dir, { recursive: true, force: true });
 	}
-	fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-describe("Path resolution for .agents and ~/.agents", () => {
+describe("Path resolution for skills and standard agent dirs", () => {
 	test("should resolve skills in .agents/skills", () => {
+		const cwdDir = makeTempDir("pi-path-resolution-cwd-");
 		const skillsDir = path.join(cwdDir, ".agents", "skills");
 		fs.mkdirSync(skillsDir, { recursive: true });
 		fs.writeFileSync(path.join(skillsDir, "test-skill-1.md"), "---\nname: test-skill-1\ndescription: test desc\n---\nSkill content");
@@ -44,17 +51,21 @@ describe("Path resolution for .agents and ~/.agents", () => {
 	});
 
 	test("should resolve skills in ~/.agents/skills", () => {
-		const userSkillsDir = path.join(realHomeDir, ".agents", "skills");
-		fs.mkdirSync(userSkillsDir, { recursive: true });
-		fs.writeFileSync(path.join(userSkillsDir, "test-skill-2.md"), "---\nname: test-skill-2\ndescription: test desc\n---\nSkill content");
+		withTempHome((homeDir) => {
+			const cwdDir = makeTempDir("pi-path-resolution-cwd-");
+			const userSkillsDir = path.join(homeDir, ".agents", "skills");
+			fs.mkdirSync(userSkillsDir, { recursive: true });
+			fs.writeFileSync(path.join(userSkillsDir, "test-skill-2.md"), "---\nname: test-skill-2\ndescription: test desc\n---\nSkill content");
 
-		clearSkillCache();
-		const resolved = resolveSkillPath("test-skill-2", cwdDir);
-		assert.ok(resolved);
-		assert.strictEqual(resolved?.path, path.join(userSkillsDir, "test-skill-2.md"));
+			clearSkillCache();
+			const resolved = resolveSkillPath("test-skill-2", cwdDir);
+			assert.ok(resolved);
+			assert.strictEqual(resolved?.path, path.join(userSkillsDir, "test-skill-2.md"));
+		});
 	});
 
-	test("should resolve project agents from both .agents and .pi/agents", () => {
+	test("should resolve project agents only from .pi/agents", () => {
+		const cwdDir = makeTempDir("pi-path-resolution-cwd-");
 		const legacyDir = path.join(cwdDir, ".agents");
 		const agentsDir = path.join(cwdDir, ".pi", "agents");
 		fs.mkdirSync(path.join(cwdDir, ".agents", "skills"), { recursive: true });
@@ -72,23 +83,24 @@ describe("Path resolution for .agents and ~/.agents", () => {
 		const result = discoverAgents(cwdDir, "project");
 		const legacyAgent = result.agents.find((a) => a.name === "test-agent-legacy");
 		const agent = result.agents.find((a) => a.name === "test-agent-1");
-		assert.ok(legacyAgent);
-		assert.strictEqual(legacyAgent?.filePath, path.join(legacyDir, "test-agent-legacy.md"));
+		assert.equal(legacyAgent, undefined);
 		assert.ok(agent);
 		assert.strictEqual(agent?.filePath, path.join(agentsDir, "test-agent-1.md"));
 	});
 
-	test("should resolve agents in ~/.agents", () => {
-		const userAgentsDir = path.join(realHomeDir, ".agents");
-		fs.mkdirSync(userAgentsDir, { recursive: true });
-		fs.writeFileSync(
-			path.join(userAgentsDir, "test-agent-2.md"),
-			"---\nname: test-agent-2\ndescription: Test agent\n---\nAgent content"
-		);
+	test("should not resolve agents in ~/.agents", () => {
+		withTempHome((homeDir) => {
+			const cwdDir = makeTempDir("pi-path-resolution-cwd-");
+			const userAgentsDir = path.join(homeDir, ".agents");
+			fs.mkdirSync(userAgentsDir, { recursive: true });
+			fs.writeFileSync(
+				path.join(userAgentsDir, "test-agent-2.md"),
+				"---\nname: test-agent-2\ndescription: Test agent\n---\nAgent content"
+			);
 
-		const result = discoverAgents(cwdDir, "user");
-		const agent = result.agents.find((a) => a.name === "test-agent-2");
-		assert.ok(agent);
-		assert.strictEqual(agent?.filePath, path.join(userAgentsDir, "test-agent-2.md"));
+			const result = discoverAgents(cwdDir, "user");
+			const agent = result.agents.find((a) => a.name === "test-agent-2");
+			assert.equal(agent, undefined);
+		});
 	});
 });
