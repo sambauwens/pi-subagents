@@ -47,6 +47,9 @@ interface CodexJsonItem {
 	text?: string;
 	id?: string;
 	query?: string;
+	server?: string;
+	tool?: string;
+	arguments?: Record<string, unknown>;
 	action?: {
 		type?: string;
 		query?: string;
@@ -144,6 +147,15 @@ function codexWebSearchArgs(item: CodexJsonItem): Record<string, unknown> {
 	return args;
 }
 
+function codexMcpToolName(item: CodexJsonItem): string {
+	const tool = item.tool ?? "mcp_tool_call";
+	return item.server ? `${item.server}.${tool}` : `codex.${tool}`;
+}
+
+function codexMcpToolArgs(item: CodexJsonItem): Record<string, unknown> {
+	return item.arguments && typeof item.arguments === "object" ? { ...item.arguments } : {};
+}
+
 export function normalizeCodexJsonEvent(event: CodexJsonEvent): CodexRuntimeEvent[] {
 	if (event.type === "session.created" && event.session_id) {
 		return [{ type: "session", sessionId: event.session_id }];
@@ -154,10 +166,16 @@ export function normalizeCodexJsonEvent(event: CodexJsonEvent): CodexRuntimeEven
 	const item = event.item;
 	if (!item) return [];
 	if (event.type === "item.started" && item.type === "web_search") {
-		return [{ type: "tool_start", toolName: "web_search", args: codexWebSearchArgs(item) }];
+		return [{ type: "tool_start", toolName: "codex.web_search", args: codexWebSearchArgs(item) }];
 	}
 	if (event.type === "item.completed" && item.type === "web_search") {
-		return [{ type: "tool_end", toolName: "web_search", args: codexWebSearchArgs(item) }];
+		return [{ type: "tool_end", toolName: "codex.web_search", args: codexWebSearchArgs(item) }];
+	}
+	if (event.type === "item.started" && item.type === "mcp_tool_call") {
+		return [{ type: "tool_start", toolName: codexMcpToolName(item), args: codexMcpToolArgs(item) }];
+	}
+	if (event.type === "item.completed" && item.type === "mcp_tool_call") {
+		return [{ type: "tool_end", toolName: codexMcpToolName(item), args: codexMcpToolArgs(item) }];
 	}
 	if (event.type === "item.completed" && item.type === "agent_message" && typeof item.text === "string") {
 		return [{ type: "message", text: item.text }];
@@ -234,7 +252,7 @@ export async function runCodexExec(input: CodexExecInput): Promise<CodexExecResu
 			}
 			for (const event of normalizeCodexJsonEvent(parsed)) {
 				if (event.type === "session" && event.sessionId) sessionId = event.sessionId;
-				if (event.type === "tool_start" && event.toolName === "web_search") webSearchCount++;
+				if (event.type === "tool_start" && event.toolName === "codex.web_search") webSearchCount++;
 				if (event.type === "message" && typeof event.text === "string") {
 					lastMessage = event.text;
 					messages.push(codexAssistantMessage(event.text));

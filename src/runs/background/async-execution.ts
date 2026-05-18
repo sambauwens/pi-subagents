@@ -291,6 +291,7 @@ export function executeAsyncChain(
 	};
 	const buildSeqStep = (s: SequentialStep, sessionFile?: string, behaviorCwd?: string, progressPrecreated = false, resolvedBehavior?: ResolvedStepBehavior) => {
 		const a = agents.find((x) => x.name === s.agent)!;
+		const childSessionFile = codexManagesOutput(a) ? undefined : sessionFile;
 		const stepCwd = resolveChildCwd(runnerCwd, s.cwd);
 		const instructionCwd = behaviorCwd ?? stepCwd;
 		const rawBehavior = suppressProgressForReadOnlyTask(resolvedBehavior ?? resolveStepBehavior(a, buildStepOverrides(s), chainSkills), s.task, originalTask);
@@ -335,7 +336,7 @@ export function executeAsyncChain(
 			skills: resolvedSkills.map((r) => r.name),
 			outputPath,
 			outputMode: behavior.outputMode,
-			sessionFile,
+			sessionFile: childSessionFile,
 			maxSubagentDepth: resolveChildMaxSubagentDepth(maxSubagentDepth, a.maxSubagentDepth),
 		};
 	};
@@ -387,9 +388,9 @@ export function executeAsyncChain(
 	let childTargetIndex = 0;
 	const childIntercomTargets = childIntercomTarget ? steps.flatMap((step) => {
 		if ("parallel" in step) {
-			return step.parallel.map((task) => childIntercomTarget(task.agent, childTargetIndex++));
+			return step.parallel.map((task) => codexManagesOutput(task) ? (childTargetIndex++, undefined) : childIntercomTarget(task.agent, childTargetIndex++));
 		}
-		return [childIntercomTarget(step.agent, childTargetIndex++)];
+		return [codexManagesOutput(step) ? (childTargetIndex++, undefined) : childIntercomTarget(step.agent, childTargetIndex++)];
 	}) : undefined;
 
 	let spawnResult: { pid?: number; error?: string } = {};
@@ -561,7 +562,7 @@ export function executeAsyncSingle(
 						skills: resolvedSkills.map((r) => r.name),
 						outputPath,
 						outputMode,
-						sessionFile,
+						sessionFile: codexManagesOutput(agentConfig) ? undefined : sessionFile,
 						maxSubagentDepth: resolveChildMaxSubagentDepth(maxSubagentDepth, agentConfig.maxSubagentDepth),
 					},
 				],
@@ -581,7 +582,7 @@ export function executeAsyncSingle(
 				worktreeSetupHookTimeoutMs,
 				controlConfig,
 				controlIntercomTarget,
-				childIntercomTargets: childIntercomTarget ? [childIntercomTarget(agent, 0)] : undefined,
+				childIntercomTargets: childIntercomTarget ? [codexManagesOutput(agentConfig) ? undefined : childIntercomTarget(agent, 0)] : undefined,
 				resultMode: "single",
 			},
 			id,

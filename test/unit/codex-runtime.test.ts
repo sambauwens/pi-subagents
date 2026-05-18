@@ -81,6 +81,9 @@ fs.writeFileSync(path.join(callsDir, \`call-\${process.pid}-\${Date.now()}-\${Ma
 const outputIndex = args.indexOf("-o");
 if (outputIndex === -1) process.exit(2);
 fs.writeFileSync(args[outputIndex + 1], ${JSON.stringify(output)});
+console.log(JSON.stringify({ type: "thread.started", thread_id: "thread-test-123" }));
+console.log(JSON.stringify({ type: "item.started", item: { type: "mcp_tool_call", server: "codex_apps", tool: "gmail_search_emails", arguments: { query: "Ooni" } } }));
+console.log(JSON.stringify({ type: "item.completed", item: { type: "mcp_tool_call", server: "codex_apps", tool: "gmail_search_emails", arguments: { query: "Ooni" } } }));
 console.log(JSON.stringify({ type: "item.started", item: { type: "web_search", id: "ws1", action: { type: "search", query: "yaml" } } }));
 console.log(JSON.stringify({ type: "item.completed", item: { type: "web_search", id: "ws1", action: { type: "search", query: "yaml" } } }));
 console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: ${JSON.stringify(output)} } }));
@@ -158,7 +161,14 @@ describe("codex runtime helpers", () => {
 				type: "item.started",
 				item: { type: "web_search", id: "ws1", action: { type: "search", query: "yaml", queries: ["yaml"] } },
 			}),
-			[{ type: "tool_start", toolName: "web_search", args: { id: "ws1", action: "search", query: "yaml", queries: ["yaml"] } }],
+			[{ type: "tool_start", toolName: "codex.web_search", args: { id: "ws1", action: "search", query: "yaml", queries: ["yaml"] } }],
+		);
+		assert.deepEqual(
+			normalizeCodexJsonEvent({
+				type: "item.started",
+				item: { type: "mcp_tool_call", server: "codex_apps", tool: "gmail_search_emails", arguments: { query: "Ooni" } },
+			}),
+			[{ type: "tool_start", toolName: "codex_apps.gmail_search_emails", args: { query: "Ooni" } }],
 		);
 		assert.deepEqual(
 			normalizeCodexJsonEvent({ type: "item.completed", item: { type: "agent_message", text: "done" } }),
@@ -182,18 +192,24 @@ describe("codex runtime helpers", () => {
 			fs.mkdirSync(skillDir, { recursive: true });
 			fs.writeFileSync(path.join(skillDir, "SKILL.md"), "---\nname: codex-skill\ndescription: test skill\n---\nUse this injected skill.\n", "utf-8");
 			const outputPath = path.join(dir, "research.md");
+			const existingPiSessionFile = path.join(dir, "should-not-be-codex-session.jsonl");
+			fs.writeFileSync(existingPiSessionFile, "", "utf-8");
 			const agent = makeCodexAgent({ skills: ["codex-skill"], model: "openai/gpt-5.5:high" });
 			const result = await runSync(dir, [agent], "researcher", "Find YAML docs", {
 				cwd: dir,
 				runId: "codexroute",
 				outputPath,
+				sessionFile: existingPiSessionFile,
 			});
 			assert.equal(result.exitCode, 0);
 			assert.equal(result.model, "gpt-5.5");
 			assert.equal(result.modelAttempts?.[0]?.model, "gpt-5.5");
 			assert.equal(result.finalOutput, "mock research");
 			assert.equal(fs.readFileSync(outputPath, "utf-8"), "mock research");
-			assert.equal(result.progressSummary?.toolCount, 1);
+			assert.equal(result.runtime, "codex");
+			assert.equal(result.sessionFile, undefined);
+			assert.equal(result.codexThreadId, "thread-test-123");
+			assert.equal(result.progressSummary?.toolCount, 2);
 			const [args] = fakeCodex.readCalls();
 			assert.ok(args);
 			assert.equal(args.includes("--search"), true);
@@ -280,18 +296,32 @@ describe("codex runtime helpers", () => {
 				ctx: { pi: { events: { emit: () => {} } }, cwd: dir, currentSessionId: "session-123" },
 				artifactConfig: { ...DEFAULT_ARTIFACT_CONFIG, enabled: false },
 				shareEnabled: false,
+				sessionFile: path.join(dir, "should-not-be-used.jsonl"),
+				childIntercomTarget: () => "subagent-researcher-codex-1",
 				maxSubagentDepth: 2,
 			});
 			assert.equal(result.isError, undefined);
 			const payload = await waitForAsyncResult(id);
 			assert.equal(payload.success, true);
-			const resultPayload = (payload.results as Array<{ model?: string; modelAttempts?: Array<{ model?: string }> }>)[0];
+			const resultPayload = (payload.results as Array<{ model?: string; modelAttempts?: Array<{ model?: string }>; runtime?: string; sessionFile?: string; intercomTarget?: string; codexThreadId?: string; codexTracePath?: string }>)[0];
 			assert.equal(resultPayload?.model, "gpt-5.5");
 			assert.equal(resultPayload?.modelAttempts?.[0]?.model, "gpt-5.5");
+			assert.equal(resultPayload?.runtime, "codex");
+			assert.equal(resultPayload?.sessionFile, undefined);
+			assert.equal(resultPayload?.intercomTarget, undefined);
+			assert.equal(resultPayload?.codexThreadId, "thread-test-123");
+			assert.match(resultPayload?.codexTracePath ?? "", /output-0\.log\.jsonl$/);
 			assert.equal(fs.readFileSync(path.join(dir, "async.md"), "utf-8"), "async research");
+			const status = JSON.parse(fs.readFileSync(path.join(ASYNC_DIR, id, "status.json"), "utf-8")) as { steps?: Array<{ runtime?: string; sessionFile?: string; codexThreadId?: string; codexTracePath?: string }> };
+			assert.equal(status.steps?.[0]?.runtime, "codex");
+			assert.equal(status.steps?.[0]?.sessionFile, undefined);
+			assert.equal(status.steps?.[0]?.codexThreadId, "thread-test-123");
+			assert.match(status.steps?.[0]?.codexTracePath ?? "", /output-0\.log\.jsonl$/);
 			const eventsText = fs.readFileSync(path.join(ASYNC_DIR, id, "events.jsonl"), "utf-8");
 			assert.match(eventsText, /"subagentSource":"child"/);
-			assert.match(eventsText, /"toolName":"web_search"/);
+			assert.match(eventsText, /"type":"codex_session"/);
+			assert.match(eventsText, /"toolName":"codex\.web_search"/);
+			assert.match(eventsText, /"toolName":"codex_apps\.gmail_search_emails"/);
 			const [codexArgs] = fakeCodex.readCalls();
 			assert.equal(codexArgs?.includes("gpt-5.5"), true);
 			assert.equal(codexArgs?.join(" ").includes("gpt-5.5:high"), false);

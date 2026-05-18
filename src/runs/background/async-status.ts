@@ -11,6 +11,9 @@ interface AsyncRunStepSummary {
 	index: number;
 	agent: string;
 	status: AsyncJobStep["status"];
+	runtime?: "pi" | "codex";
+	codexThreadId?: string;
+	codexTracePath?: string;
 	activityState?: ActivityState;
 	lastActivityAt?: number;
 	currentTool?: string;
@@ -146,6 +149,9 @@ function statusToSummary(asyncDir: string, status: AsyncStatus & { cwd?: string 
 				index,
 				agent: step.agent,
 				status: step.status,
+				...(step.runtime ? { runtime: step.runtime } : {}),
+				...(step.codexThreadId ? { codexThreadId: step.codexThreadId } : {}),
+				...(step.codexTracePath ? { codexTracePath: step.codexTracePath } : {}),
 				...(stepActivityState ? { activityState: stepActivityState } : {}),
 				...(stepLastActivityAt ? { lastActivityAt: stepLastActivityAt } : {}),
 				...(step.currentTool ? { currentTool: step.currentTool } : {}),
@@ -233,6 +239,7 @@ function formatActivityFacts(input: { activityState?: ActivityState; lastActivit
 
 function formatStepLine(step: AsyncRunStepSummary): string {
 	const parts = [`${step.index + 1}. ${step.agent}`, step.status];
+	if (step.runtime === "codex") parts.push("codex");
 	const activity = formatActivityFacts(step);
 	if (activity) parts.push(activity);
 	if (step.model) parts.push(step.model);

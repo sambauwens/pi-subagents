@@ -76,9 +76,12 @@ export function createResultWatcher(
 					output?: string;
 					error?: string;
 					success?: boolean;
+					runtime?: "pi" | "codex";
 					sessionFile?: string;
 					artifactPaths?: { outputPath?: string };
 					intercomTarget?: string;
+					codexThreadId?: string;
+					codexTracePath?: string;
 				}>;
 				sessionId?: string;
 				cwd?: string;
@@ -130,9 +133,12 @@ export function createResultWatcher(
 							}),
 							summary,
 							index,
+							runtime: result.runtime,
 							artifactPath: result.artifactPaths?.outputPath,
-							...(typeof sessionPath === "string" && fsApi.existsSync(sessionPath) ? { sessionPath } : {}),
-							intercomTarget: result.intercomTarget,
+							...(result.runtime !== "codex" && typeof sessionPath === "string" && fsApi.existsSync(sessionPath) ? { sessionPath } : {}),
+							intercomTarget: result.runtime === "codex" ? undefined : result.intercomTarget,
+							codexThreadId: result.codexThreadId,
+							codexTracePath: result.codexTracePath,
 						};
 					}),
 					asyncId: data.id,

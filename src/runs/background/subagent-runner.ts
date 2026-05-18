@@ -100,8 +100,11 @@ interface StepResult {
 	error?: string;
 	success: boolean;
 	skipped?: boolean;
+	runtime?: "pi" | "codex";
 	sessionFile?: string;
 	intercomTarget?: string;
+	codexThreadId?: string;
+	codexTracePath?: string;
 	model?: string;
 	attemptedModels?: string[];
 	modelAttempts?: ModelAttempt[];
@@ -189,6 +192,7 @@ interface ChildEvent {
 	message?: ChildMessage;
 	toolName?: string;
 	args?: Record<string, unknown>;
+	sessionId?: string;
 }
 
 interface RunPiStreamingResult {
@@ -197,6 +201,7 @@ interface RunPiStreamingResult {
 	messages: Message[];
 	usage: Usage;
 	model?: string;
+	sessionId?: string;
 	error?: string;
 	finalOutput: string;
 	interrupted?: boolean;
@@ -475,6 +480,10 @@ async function runCodexStreaming(
 		});
 	};
 	const handleEvent = (event: CodexRuntimeEvent) => {
+		if (event.type === "session" && event.sessionId) {
+			emitChildEvent({ type: "codex_session", sessionId: event.sessionId });
+			return;
+		}
 		if (event.type === "tool_start" && event.toolName) {
 			writeOutputLine(`${event.toolName}: ${formatCodexEventArgs(event.args) || "running"}`);
 			emitChildEvent({ type: "tool_execution_start", toolName: event.toolName, args: event.args });
@@ -510,6 +519,7 @@ async function runCodexStreaming(
 		messages: codexResult.messages,
 		usage: codexResult.usage,
 		model: codexResult.model,
+		sessionId: codexResult.sessionId,
 		error: codexResult.error,
 		finalOutput: codexResult.output,
 		interrupted: codexResult.interrupted,
@@ -653,6 +663,9 @@ async function runSingleStep(
 	output: string;
 	exitCode: number | null;
 	error?: string;
+	runtime?: "pi" | "codex";
+	codexThreadId?: string;
+	codexTracePath?: string;
 	model?: string;
 	attemptedModels?: string[];
 	modelAttempts?: ModelAttempt[];
@@ -664,6 +677,8 @@ async function runSingleStep(
 }> {
 	const placeholderRegex = new RegExp(ctx.placeholder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
 	const task = step.task.replace(placeholderRegex, () => ctx.previousOutput);
+	const runtime = isCodexRuntime(step) ? "codex" : undefined;
+	const codexTracePath = runtime === "codex" ? `${ctx.outputFile}.jsonl` : undefined;
 	const sessionEnabled = Boolean(step.sessionFile) || ctx.sessionEnabled;
 	const sessionDir = step.sessionFile ? undefined : ctx.sessionDir;
 
@@ -824,6 +839,9 @@ async function runSingleStep(
 					task,
 					exitCode: finalResult?.exitCode,
 					model: finalResult?.model,
+					runtime,
+					codexThreadId: finalResult?.sessionId,
+					codexTracePath,
 					attemptedModels: attemptedModels.length > 0 ? attemptedModels : undefined,
 					modelAttempts,
 					skills: step.skills,
@@ -839,8 +857,11 @@ async function runSingleStep(
 		output: outputForSummary,
 		exitCode: finalResult?.exitCode ?? 1,
 		error: finalResult?.error,
-		sessionFile: step.sessionFile,
-		intercomTarget: ctx.childIntercomTarget,
+		runtime,
+		codexThreadId: finalResult?.sessionId,
+		codexTracePath,
+		sessionFile: runtime === "codex" ? undefined : step.sessionFile,
+		intercomTarget: runtime === "codex" ? undefined : ctx.childIntercomTarget,
 		model: finalResult?.model,
 		attemptedModels: attemptedModels.length > 0 ? attemptedModels : undefined,
 		modelAttempts,
@@ -1022,10 +1043,12 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 		currentStep: 0,
 		chainStepCount: steps.length,
 		parallelGroups,
-		steps: flatSteps.map((step) => ({
+		steps: flatSteps.map((step, index) => ({
 			agent: step.agent,
 			status: "pending",
+			...(step.runtime ? { runtime: step.runtime } : {}),
 			...(step.sessionFile ? { sessionFile: step.sessionFile } : {}),
+			...(isCodexRuntime(step) ? { codexTracePath: path.join(asyncDir, `output-${index}.log.jsonl`) } : {}),
 			skills: step.skills,
 			model: step.model,
 			attemptedModels: step.modelCandidates && step.modelCandidates.length > 0 ? step.modelCandidates : step.model ? [step.model] : undefined,
@@ -1128,7 +1151,10 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 		if (!step) return;
 		const now = Date.now();
 		statusPayload.currentStep = flatIndex;
-		if (event.type === "tool_execution_start" && event.toolName) {
+		if (event.type === "codex_session" && event.sessionId) {
+			step.runtime = "codex";
+			step.codexThreadId = event.sessionId;
+		} else if (event.type === "tool_execution_start" && event.toolName) {
 			const mutates = isMutatingTool(event.toolName, event.args);
 			const currentPath = resolveCurrentPath(event.toolName, event.args);
 			step.toolCount = (step.toolCount ?? 0) + 1;
@@ -1450,7 +1476,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 							},
 							onChildEvent: (event) => updateStepFromChildEvent(fi, event),
 						});
-						if (task.sessionFile) {
+						if (task.sessionFile && !isCodexRuntime(task)) {
 							latestSessionFile = task.sessionFile;
 						}
 
@@ -1461,6 +1487,9 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 						statusPayload.steps[fi].endedAt = taskEndTime;
 						statusPayload.steps[fi].durationMs = taskDuration;
 						statusPayload.steps[fi].exitCode = singleResult.exitCode;
+						statusPayload.steps[fi].runtime = singleResult.runtime;
+						statusPayload.steps[fi].codexThreadId = singleResult.codexThreadId;
+						statusPayload.steps[fi].codexTracePath = singleResult.codexTracePath;
 						statusPayload.steps[fi].model = singleResult.model;
 						statusPayload.steps[fi].attemptedModels = singleResult.attemptedModels;
 						statusPayload.steps[fi].modelAttempts = singleResult.modelAttempts;
@@ -1519,8 +1548,11 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 						error: pr.error,
 						success: pr.exitCode === 0,
 						skipped: pr.skipped,
+						runtime: pr.runtime,
 						sessionFile: pr.sessionFile,
 						intercomTarget: pr.intercomTarget,
+						codexThreadId: pr.codexThreadId,
+						codexTracePath: pr.codexTracePath,
 						model: pr.model,
 						attemptedModels: pr.attemptedModels,
 						modelAttempts: pr.modelAttempts,
@@ -1593,7 +1625,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 				},
 				onChildEvent: (event) => updateStepFromChildEvent(flatIndex, event),
 			});
-			if (seqStep.sessionFile) {
+			if (seqStep.sessionFile && !isCodexRuntime(seqStep)) {
 				latestSessionFile = seqStep.sessionFile;
 			}
 
@@ -1603,8 +1635,11 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 				output: singleResult.output,
 				error: singleResult.error,
 				success: singleResult.exitCode === 0,
+				runtime: singleResult.runtime,
 				sessionFile: singleResult.sessionFile,
 				intercomTarget: singleResult.intercomTarget,
+				codexThreadId: singleResult.codexThreadId,
+				codexTracePath: singleResult.codexTracePath,
 				model: singleResult.model,
 				attemptedModels: singleResult.attemptedModels,
 				modelAttempts: singleResult.modelAttempts,
@@ -1637,6 +1672,9 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 			statusPayload.steps[flatIndex].endedAt = stepEndTime;
 			statusPayload.steps[flatIndex].durationMs = stepEndTime - stepStartTime;
 			statusPayload.steps[flatIndex].exitCode = singleResult.exitCode;
+			statusPayload.steps[flatIndex].runtime = singleResult.runtime;
+			statusPayload.steps[flatIndex].codexThreadId = singleResult.codexThreadId;
+			statusPayload.steps[flatIndex].codexTracePath = singleResult.codexTracePath;
 			statusPayload.steps[flatIndex].model = singleResult.model;
 			statusPayload.steps[flatIndex].attemptedModels = singleResult.attemptedModels;
 			statusPayload.steps[flatIndex].modelAttempts = singleResult.modelAttempts;
@@ -1792,8 +1830,11 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 				error: r.error,
 				success: r.success,
 				skipped: r.skipped || undefined,
+				runtime: r.runtime,
 				sessionFile: r.sessionFile,
 				intercomTarget: r.intercomTarget,
+				codexThreadId: r.codexThreadId,
+				codexTracePath: r.codexTracePath,
 				model: r.model,
 				attemptedModels: r.attemptedModels,
 				modelAttempts: r.modelAttempts,

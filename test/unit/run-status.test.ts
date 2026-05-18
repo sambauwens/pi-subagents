@@ -245,6 +245,48 @@ describe("async run status inspection", () => {
 		}
 	});
 
+	it("labels Codex async status without Pi intercom or session revival", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-codex-"));
+		try {
+			const asyncRoot = path.join(root, "runs");
+			const asyncDir = path.join(asyncRoot, "run-codex");
+			const tracePath = path.join(asyncDir, "output-0.log.jsonl");
+			fs.mkdirSync(asyncDir, { recursive: true });
+			fs.writeFileSync(tracePath, "{}\n", "utf-8");
+			fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({
+				runId: "run-codex",
+				mode: "single",
+				state: "paused",
+				startedAt: 100,
+				lastUpdate: 200,
+				sessionFile: path.join(root, "missing-session.jsonl"),
+				steps: [{
+					agent: "researcher",
+					status: "complete",
+					runtime: "codex",
+					codexThreadId: "thread-123",
+					codexTracePath: tracePath,
+				}],
+			}, null, 2), "utf-8");
+
+			const result = inspectSubagentStatus({ id: "run-codex" }, {
+				asyncDirRoot: asyncRoot,
+				resultsDir: path.join(root, "results"),
+			});
+
+			const text = textContent(result);
+			assert.match(text, /Step 1: researcher complete \[codex\]/);
+			assert.match(text, /Runtime: codex/);
+			assert.match(text, /Codex thread: thread-123/);
+			assert.match(text, new RegExp(`Codex trace: ${tracePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+			assert.match(text, /Resume: unavailable; Codex runtime runs do not persist Pi child sessions/);
+			assert.doesNotMatch(text, /Intercom target/);
+			assert.doesNotMatch(text, /Session: .*missing-session/);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it("rejects ambiguous async run id prefixes", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-ambiguous-"));
 		try {

@@ -550,9 +550,12 @@ async function emitForegroundResultIntercom(input: {
 		}),
 		summary: resultSummaryForIntercom(result),
 		index,
+		runtime: result.runtime,
 		artifactPath: result.artifactPaths?.outputPath,
-		sessionPath: result.sessionFile,
-		intercomTarget: resolveSubagentIntercomTarget(input.runId, result.agent, index),
+		sessionPath: result.runtime === "codex" ? undefined : result.sessionFile,
+		intercomTarget: result.runtime === "codex" ? undefined : resolveSubagentIntercomTarget(input.runId, result.agent, index),
+		codexThreadId: result.codexThreadId,
+		codexTracePath: result.codexTracePath,
 	}]);
 	if (children.length === 0) return null;
 	const payload = buildSubagentResultIntercomPayload({

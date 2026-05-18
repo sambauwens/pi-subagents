@@ -147,6 +147,8 @@ async function runCodexSingleAttempt(
 		messages: [],
 		usage: emptyUsage(),
 		model: model ?? agent.model ?? "codex",
+		runtime: "codex",
+		codexTracePath: shared.jsonlPath,
 		artifactPaths: shared.artifactPaths,
 		skills: shared.resolvedSkillNames,
 		skillsWarning: shared.skillsWarning,
@@ -156,8 +158,10 @@ async function runCodexSingleAttempt(
 		index: options.index ?? 0,
 		agent: agent.name,
 		status: "running",
+		runtime: "codex",
 		task,
 		skills: shared.resolvedSkillNames,
+		codexTracePath: shared.jsonlPath,
 		recentTools: [],
 		recentOutput: [...shared.attemptNotes],
 		toolCount: 0,
@@ -183,6 +187,12 @@ async function runCodexSingleAttempt(
 		const now = Date.now();
 		progress.lastActivityAt = now;
 		progress.durationMs = now - startTime;
+		if (event.type === "session" && event.sessionId) {
+			result.codexThreadId = event.sessionId;
+			progress.codexThreadId = event.sessionId;
+			emitUpdate(`Codex thread: ${event.sessionId}`);
+			return;
+		}
 		if (event.type === "tool_start" && event.toolName) {
 			progress.toolCount++;
 			progress.currentTool = event.toolName;
@@ -224,6 +234,8 @@ async function runCodexSingleAttempt(
 	result.messages = codex.messages;
 	result.usage = codex.usage;
 	result.model = codex.model;
+	result.codexThreadId = codex.sessionId ?? result.codexThreadId;
+	progress.codexThreadId = result.codexThreadId;
 	result.error = codex.error;
 	result.interrupted = codex.interrupted;
 	progress.status = result.exitCode === 0 && !result.error ? "completed" : "failed";
@@ -1037,9 +1049,9 @@ export async function runSync(
 		if (truncationResult.truncated) result.truncation = truncationResult;
 	}
 
-	if (options.sessionFile && (existsSync(options.sessionFile) || result.messages?.length)) {
+	if (!isCodexRuntime(agent) && options.sessionFile && (existsSync(options.sessionFile) || result.messages?.length)) {
 		result.sessionFile = options.sessionFile;
-	} else if (shareEnabled && options.sessionDir) {
+	} else if (!isCodexRuntime(agent) && shareEnabled && options.sessionDir) {
 		const sessionFile = findLatestSessionFile(options.sessionDir);
 		if (sessionFile) result.sessionFile = sessionFile;
 	}

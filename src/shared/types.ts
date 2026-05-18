@@ -103,9 +103,12 @@ export interface SubagentResultIntercomChild {
 	status: SubagentResultStatus;
 	summary: string;
 	index?: number;
+	runtime?: "pi" | "codex";
 	artifactPath?: string;
 	sessionPath?: string;
 	intercomTarget?: string;
+	codexThreadId?: string;
+	codexTracePath?: string;
 }
 
 export interface SubagentResultIntercomPayload {
@@ -135,6 +138,7 @@ export interface AgentProgress {
 	index: number;
 	agent: string;
 	status: "pending" | "running" | "completed" | "failed" | "detached";
+	runtime?: "pi" | "codex";
 	activityState?: ActivityState;
 	task: string;
 	skills?: string[];
@@ -143,6 +147,8 @@ export interface AgentProgress {
 	currentToolArgs?: string;
 	currentToolStartedAt?: number;
 	currentPath?: string;
+	codexThreadId?: string;
+	codexTracePath?: string;
 	recentTools: Array<{ tool: string; args: string; endMs: number }>;
 	recentOutput: string[];
 	toolCount: number;
@@ -188,6 +194,9 @@ export interface SingleResult {
 	model?: string;
 	attemptedModels?: string[];
 	modelAttempts?: ModelAttempt[];
+	runtime?: "pi" | "codex";
+	codexThreadId?: string;
+	codexTracePath?: string;
 	controlEvents?: ControlEvent[];
 	error?: string;
 	sessionFile?: string;
@@ -297,7 +306,10 @@ export interface AsyncStatus {
 	steps?: Array<{
 		agent: string;
 		status: "pending" | "running" | "complete" | "completed" | "failed" | "paused";
+		runtime?: "pi" | "codex";
 		sessionFile?: string;
+		codexThreadId?: string;
+		codexTracePath?: string;
 		activityState?: ActivityState;
 		lastActivityAt?: number;
 		currentTool?: string;

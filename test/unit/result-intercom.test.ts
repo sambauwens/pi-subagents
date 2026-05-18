@@ -114,6 +114,34 @@ describe("result intercom formatter", () => {
 		assert.doesNotMatch(payload.message, /Revive:/);
 	});
 
+	it("labels Codex children without Pi intercom or session guidance", () => {
+		const payload = buildSubagentResultIntercomPayload({
+			to: "chat",
+			runId: "run-codex",
+			mode: "single",
+			source: "async",
+			asyncId: "run-codex",
+			children: [{
+				agent: "researcher",
+				status: "completed",
+				summary: "done",
+				runtime: "codex",
+				intercomTarget: "subagent-researcher-run-codex-1",
+				sessionPath: "/tmp/not-a-pi-child-session.jsonl",
+				codexThreadId: "thread-123",
+				codexTracePath: "/tmp/output-0.log.jsonl",
+			}],
+		});
+
+		assert.match(payload.message, /Resume: unavailable; Codex runtime runs do not persist Pi child sessions/);
+		assert.match(payload.message, /1\. researcher — completed \[codex\]/);
+		assert.match(payload.message, /Runtime: codex/);
+		assert.match(payload.message, /Codex thread: thread-123/);
+		assert.match(payload.message, /Codex trace: \/tmp\/output-0\.log\.jsonl/);
+		assert.doesNotMatch(payload.message, /Previous intercom target/);
+		assert.doesNotMatch(payload.message, /Session:/);
+	});
+
 	it("keeps full child summaries inside grouped payloads", () => {
 		const longSummary = `${"x".repeat(2000)}\n${"y".repeat(2000)}`;
 		const payload = buildSubagentResultIntercomPayload({

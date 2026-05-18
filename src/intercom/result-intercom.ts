@@ -77,7 +77,10 @@ function asyncResumeGuidance(input: {
 	asyncId?: string;
 }): string | undefined {
 	if (input.source !== "async" || !input.asyncId) return undefined;
-	const resumable = input.children.filter((child) => typeof child.sessionPath === "string" && fs.existsSync(child.sessionPath));
+	const resumable = input.children.filter((child) => child.runtime !== "codex" && typeof child.sessionPath === "string" && fs.existsSync(child.sessionPath));
+	if (input.children.length > 0 && input.children.every((child) => child.runtime === "codex")) {
+		return "Resume: unavailable; Codex runtime runs do not persist Pi child sessions.";
+	}
 	if (input.children.length === 1 && resumable.length === 1) {
 		return `Revive: subagent({ action: "resume", id: "${input.asyncId}", message: "..." })`;
 	}
@@ -114,7 +117,7 @@ function formatSubagentResultIntercomMessage(input: {
 	if (input.asyncDir) lines.push(`Async dir: ${input.asyncDir}`);
 	const resumeGuidance = asyncResumeGuidance(input);
 	if (resumeGuidance) lines.push(resumeGuidance);
-	if (input.children.some((child) => child.intercomTarget)) {
+	if (input.children.some((child) => child.runtime !== "codex" && child.intercomTarget)) {
 		lines.push("");
 		lines.push(input.source === "async"
 			? "Previous intercom targets below identify child sessions used while they were running. Inspect artifacts or session logs if resume is unavailable."
@@ -123,11 +126,15 @@ function formatSubagentResultIntercomMessage(input: {
 
 	for (let index = 0; index < input.children.length; index++) {
 		const child = input.children[index]!;
+		const isCodex = child.runtime === "codex";
 		lines.push("");
-		lines.push(`${index + 1}. ${child.agent} — ${child.status}`);
-		if (child.intercomTarget) lines.push(`${input.source === "async" ? "Previous intercom target" : "Run intercom target"}: ${child.intercomTarget}`);
+		lines.push(`${index + 1}. ${child.agent} — ${child.status}${isCodex ? " [codex]" : ""}`);
+		if (isCodex) lines.push("Runtime: codex");
+		if (child.codexThreadId) lines.push(`Codex thread: ${child.codexThreadId}`);
+		if (child.codexTracePath) lines.push(`Codex trace: ${child.codexTracePath}`);
+		if (child.intercomTarget && !isCodex) lines.push(`${input.source === "async" ? "Previous intercom target" : "Run intercom target"}: ${child.intercomTarget}`);
 		if (child.artifactPath) lines.push(`Output artifact: ${child.artifactPath}`);
-		if (child.sessionPath) lines.push(`Session: ${child.sessionPath}`);
+		if (child.sessionPath && !isCodex) lines.push(`Session: ${child.sessionPath}`);
 		lines.push("Summary:");
 		lines.push(child.summary);
 	}
@@ -248,7 +255,7 @@ export function formatSubagentResultReceipt(input: {
 		}
 	}
 
-	const intercomTargets = input.payload.children.filter((child) => typeof child.intercomTarget === "string");
+	const intercomTargets = input.payload.children.filter((child) => child.runtime !== "codex" && typeof child.intercomTarget === "string");
 	if (intercomTargets.length > 0) {
 		lines.push("Run intercom targets (may be inactive after completion):");
 		for (const child of intercomTargets) {
@@ -256,7 +263,7 @@ export function formatSubagentResultReceipt(input: {
 		}
 	}
 
-	const sessions = input.payload.children.filter((child) => typeof child.sessionPath === "string");
+	const sessions = input.payload.children.filter((child) => child.runtime !== "codex" && typeof child.sessionPath === "string");
 	if (sessions.length > 0) {
 		lines.push("Sessions:");
 		for (const child of sessions) {
