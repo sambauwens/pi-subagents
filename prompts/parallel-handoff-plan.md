@@ -32,7 +32,7 @@ Role guidance:
 External reference researcher:
 - Study linked projects, docs, issues, examples, source code, or prompt guidance.
 - Identify the behavior, API, implementation files, constraints, and transferable ideas.
-- Conduct web research if needed. Use `web_search` if it is available; otherwise use whatever equivalent research capability is available.
+- Conduct web research if needed through the `researcher` subagent (Codex-backed in this package). If you are not the parent orchestrator and cannot launch `researcher`, return the exact research question/gap instead of guessing.
 - Return source links, repo paths, key evidence, risks, and what matters for this implementation.
 
 Local context-builder:

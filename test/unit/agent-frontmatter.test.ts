@@ -66,6 +66,51 @@ Do work
 	});
 });
 
+describe("agent frontmatter runtime", () => {
+	it("serializes codex runtime into agent frontmatter", () => {
+		const agent: AgentConfig = {
+			name: "researcher",
+			description: "Researcher",
+			systemPrompt: "Research",
+			systemPromptMode: "replace",
+			inheritProjectContext: true,
+			inheritSkills: false,
+			source: "project",
+			filePath: "/tmp/researcher.md",
+			runtime: "codex",
+		};
+
+		const serialized = serializeAgent(agent);
+		assert.match(serialized, /runtime: codex/);
+	});
+
+	it("parses codex runtime from discovered agent frontmatter", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-agent-runtime-"));
+		tempDirs.push(dir);
+		const agentsDir = path.join(dir, ".pi", "agents");
+		fs.mkdirSync(agentsDir, { recursive: true });
+		fs.writeFileSync(path.join(agentsDir, "researcher.md"), `---
+name: researcher
+description: Researcher
+runtime: codex
+---
+
+Research
+`, "utf-8");
+
+		const result = discoverAgents(dir, "project");
+		const researcher = result.agents.find((agent) => agent.name === "researcher");
+		assert.equal(researcher?.runtime, "codex");
+	});
+
+	it("loads packaged researcher with codex runtime", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-builtin-runtime-"));
+		tempDirs.push(dir);
+		const researcher = discoverAgentsAll(dir).builtin.find((agent) => agent.name === "researcher");
+		assert.equal(researcher?.runtime, "codex");
+	});
+});
+
 describe("agent frontmatter maxSubagentDepth", () => {
 	it("serializes maxSubagentDepth into agent frontmatter", () => {
 		const agent: AgentConfig = {

@@ -33,6 +33,7 @@ import { INTERCOM_BRIDGE_MARKER } from "../../intercom/intercom-bridge.ts";
 import { runSync } from "./execution.ts";
 import { buildChainSummary } from "../../shared/formatters.ts";
 import { compactForegroundDetails, getSingleResultOutput, mapConcurrent, resolveChildCwd } from "../../shared/utils.ts";
+import { codexManagesOutput } from "../shared/codex-runtime.ts";
 import { recordRun } from "../shared/run-history.ts";
 import {
 	cleanupWorktrees,
@@ -180,10 +181,13 @@ async function runParallelChainTasks(input: ParallelChainRunInput): Promise<Sing
 			}
 
 			const taskTemplate = input.parallelTemplates[taskIndex] ?? "{previous}";
-			const behavior = suppressProgressForReadOnlyTask(input.parallelBehaviors[taskIndex]!, taskTemplate, input.originalTask);
+			const taskAgentConfig = input.agents.find((agent) => agent.name === task.agent);
+			const rawBehavior = suppressProgressForReadOnlyTask(input.parallelBehaviors[taskIndex]!, taskTemplate, input.originalTask);
+			const behavior = taskAgentConfig && codexManagesOutput(taskAgentConfig) ? { ...rawBehavior, progress: false } : rawBehavior;
+			const instructionBehavior = taskAgentConfig && codexManagesOutput(taskAgentConfig) ? { ...behavior, output: false } : behavior;
 			const templateHasPrevious = taskTemplate.includes("{previous}");
 			const { prefix, suffix } = buildChainInstructions(
-				behavior,
+				instructionBehavior,
 				input.chainDir,
 				false,
 				templateHasPrevious ? undefined : input.prev,
@@ -196,7 +200,6 @@ async function runParallelChainTasks(input: ParallelChainRunInput): Promise<Sing
 			const cleanTask = taskStr;
 			taskStr = prefix + taskStr + suffix;
 
-			const taskAgentConfig = input.agents.find((agent) => agent.name === task.agent);
 			const effectiveModel =
 				(task.model ? resolveModelCandidate(task.model, input.availableModels, input.ctx.model?.provider) : null)
 				?? resolveModelCandidate(taskAgentConfig?.model, input.availableModels, input.ctx.model?.provider);
@@ -714,7 +717,9 @@ export async function executeChain(params: ChainExecutionParams): Promise<ChainE
 						? tuiOverride.skills
 						: normalizeSkillInput(seqStep.skill),
 			};
-			const behavior = suppressProgressForReadOnlyTask(resolveStepBehavior(agentConfig, stepOverride, chainSkills), stepTemplate, originalTask);
+			const rawBehavior = suppressProgressForReadOnlyTask(resolveStepBehavior(agentConfig, stepOverride, chainSkills), stepTemplate, originalTask);
+			const behavior = codexManagesOutput(agentConfig) ? { ...rawBehavior, progress: false } : rawBehavior;
+			const instructionBehavior = codexManagesOutput(agentConfig) ? { ...behavior, output: false } : behavior;
 
 			const isFirstProgress = behavior.progress && !progressCreated;
 			if (isFirstProgress) {
@@ -723,7 +728,7 @@ export async function executeChain(params: ChainExecutionParams): Promise<ChainE
 
 			const templateHasPrevious = stepTemplate.includes("{previous}");
 			const { prefix, suffix } = buildChainInstructions(
-				behavior,
+				instructionBehavior,
 				chainDir,
 				isFirstProgress,
 				templateHasPrevious ? undefined : prev,

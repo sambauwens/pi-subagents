@@ -40,7 +40,7 @@ That is enough to start.
 
 ## What happens
 
-Pi is the parent session. A subagent is a focused child Pi session with its own job.
+Pi is the parent session. A subagent is a focused child runtime with its own job: usually a child Pi session, and for the builtin researcher a Codex exec run with web search.
 
 When you ask for a subagent, Pi starts the child, gives it the task, and brings the result back. Foreground runs stream in the conversation. Background runs keep working and can be checked later.
 
@@ -100,7 +100,7 @@ The extension ships with builtin agents you can use immediately.
 | Agent | Use it when you want... |
 |-------|--------------------------|
 | `scout` | Fast local codebase recon: relevant files, entry points, data flow, risks, and where another agent should start. |
-| `researcher` | Web/docs research with sources: official docs, specs, benchmarks, recent changes, and a concise research brief. |
+| `researcher` | Codex-backed web/docs research with sources: official docs, specs, benchmarks, recent changes, and a concise research brief. |
 | `planner` | A concrete implementation plan from existing context. It should read and plan, not edit code. |
 | `worker` | Implementation work, including approved oracle handoffs. It edits files, validates, and escalates unapproved decisions instead of guessing. |
 | `reviewer` | Code review and small fixes. It checks the implementation against the task/plan, tests, edge cases, and simplicity. |
@@ -112,7 +112,7 @@ A simple rule of thumb: use `scout` before you understand the code, `researcher`
 
 ## Changing a builtin agent's model
 
-Builtin agents inherit your current Pi default model by default. This keeps new installs from depending on a provider you may not have configured. If you want a role to use a specific model, set an override instead of copying the bundled agent file.
+Builtin Pi-runtime agents inherit your current Pi default model by default. The bundled `researcher` is Codex-runtime and uses Codex's configured default unless you pass/override a Codex-compatible model. If you want a role to use a specific model, set an override instead of copying the bundled agent file.
 
 For one run, put the override in the command:
 
@@ -345,7 +345,7 @@ Picker screens use `↑↓`, `Enter`, `Esc`, and type-to-filter. The full-screen
 
 ## Agents and chains
 
-Agents are markdown files with YAML frontmatter and a system prompt body. They define the specialist that will run in the child Pi process.
+Agents are markdown files with YAML frontmatter and a system prompt body. They define the specialist that will run in a child runtime (Pi by default, Codex for Codex-backed research agents).
 
 Agent locations, lowest to highest priority:
 
@@ -357,13 +357,9 @@ Agent locations, lowest to highest priority:
 
 Agent discovery is intentionally limited to these agent-specific directories. Legacy `.agents/**/*.md` files are not agents; `.agents/skills/**/SKILL.md` is reserved for skills and is discovered by the skills system instead. Nested subdirectories are discovered recursively inside the standard agent directories, but `.chain.md`, `SKILL.md`, and files under a `skills/` subdirectory do not define agents. Use `agentScope: "user" | "project" | "both"` to control discovery; `both` is the default and project definitions win runtime-name collisions.
 
-Builtin agents load at the lowest priority, so a user or project agent with the same name overrides them. They do not pin a provider model; they inherit your current Pi default model unless you set `subagents.agentOverrides.<name>.model`. `oracle` is an advisory reviewer that critiques direction and proposes an execution prompt without editing files. `worker` is the implementation agent for normal tasks and approved oracle handoffs.
+Builtin agents load at the lowest priority, so a user or project agent with the same name overrides them. Pi-runtime builtins do not pin a provider model; they inherit your current Pi default model unless you set `subagents.agentOverrides.<name>.model`. The Codex-runtime `researcher` uses Codex's configured default model unless overridden with a Codex-compatible model. `oracle` is an advisory reviewer that critiques direction and proposes an execution prompt without editing files. `worker` is the implementation agent for normal tasks and approved oracle handoffs.
 
-The `researcher` builtin uses `web_search`, `fetch_content`, and `get_search_content`; those require [pi-web-access](https://github.com/nicobailon/pi-web-access):
-
-```bash
-pi install npm:pi-web-access
-```
+The `researcher` builtin runs through `codex --search exec` in non-interactive read-only mode. This avoids browser-search CAPTCHA failures and does not require `pi-web-access`; Codex writes the final research brief back to the normal subagent output path (`research.md` by default). Other subagents should request a `researcher` pass through the parent/supervisor when they need current external evidence instead of assuming a direct web-search tool is available.
 
 ### Builtin overrides
 
@@ -386,7 +382,7 @@ Example:
 }
 ```
 
-Supported override fields are `model`, `fallbackModels`, `thinking`, `systemPromptMode`, `inheritProjectContext`, `inheritSkills`, `defaultContext`, `disabled`, `skills`, `tools`, and `systemPrompt`. Use `defaultContext: false` in builtin overrides to clear an inherited context default. Project overrides beat user overrides.
+Supported override fields are `model`, `fallbackModels`, `thinking`, `systemPromptMode`, `inheritProjectContext`, `inheritSkills`, `defaultContext`, `runtime`, `disabled`, `skills`, `tools`, and `systemPrompt`. Use `defaultContext: false` in builtin overrides to clear an inherited context default. Use `runtime: "codex"` for read-only Codex web-search execution, or `runtime: false`/`"pi"` to return to the default Pi runtime. Project overrides beat user overrides.
 
 Set `disabled: true` to hide a builtin from runtime discovery and agent-facing `subagent({ action: "list" })` output. For bulk control, set `subagents.disableBuiltins: true` in settings.
 
@@ -423,6 +419,7 @@ thinking: high
 systemPromptMode: replace
 inheritProjectContext: false
 inheritSkills: false
+runtime: pi
 skills: safe-bash, chrome-devtools
 output: context.md
 defaultReads: context.md
@@ -448,6 +445,7 @@ Important fields:
 | `inheritProjectContext` | Keeps or strips inherited project instruction blocks. |
 | `inheritSkills` | Keeps or strips Pi’s discovered skills catalog. |
 | `defaultContext` | Optional `fresh` or `fork` launch context default for this agent. |
+| `runtime` | Optional `pi` (default) or `codex`. `codex` runs `codex --search exec` non-interactively for read-only web research. |
 | `skills` | Injects specific skills directly, regardless of `inheritSkills`. |
 | `output` | Default single-agent output file. |
 | `defaultReads` | Files to read before running in chain/parallel behavior. |
@@ -687,7 +685,7 @@ Agent definitions are not loaded into context by default. Management actions let
 { action: "delete", chainName: "review-pipeline" }
 ```
 
-`create` uses `config.scope`, not `agentScope`. `config.name` is the local frontmatter name; optional `config.package` registers the runtime name as `{package}.{name}` and is saved as separate `name` and `package` frontmatter. `update` and `delete` use the runtime name and `agentScope` only when the same runtime name exists in multiple scopes. To clear optional string fields, including `package`, set them to `false` or `""`.
+`create` uses `config.scope`, not `agentScope`. `config.name` is the local frontmatter name; optional `config.package` registers the runtime name as `{package}.{name}` and is saved as separate `name` and `package` frontmatter. `config.runtime` can be `"pi"`/false for normal Pi child sessions or `"codex"` for read-only Codex web research. `update` and `delete` use the runtime name and `agentScope` only when the same runtime name exists in multiple scopes. To clear optional string fields, including `package`, set them to `false` or `""`.
 
 ### Parameter reference
 
@@ -890,7 +888,7 @@ Async runs write:
   subagent-log-<id>.md
 ```
 
-`status.json` powers the widget and `subagent({ action: "status" })` output. `events.jsonl` contains wrapper events plus child Pi JSON events annotated with run and step metadata. `output-<n>.log` is a live human-readable tail. Fallback information is persisted so background runs are debuggable after completion.
+`status.json` powers the widget and `subagent({ action: "status" })` output. `events.jsonl` contains wrapper events plus child runtime events annotated with run and step metadata. `output-<n>.log` is a live human-readable tail. Fallback information is persisted so background runs are debuggable after completion.
 
 ## Live progress
 

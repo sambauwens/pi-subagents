@@ -13,6 +13,7 @@ export const KNOWN_FIELDS = new Set([
 	"inheritProjectContext",
 	"inheritSkills",
 	"defaultContext",
+	"runtime",
 	"skill",
 	"skills",
 	"extensions",
@@ -50,6 +51,7 @@ export function serializeAgent(config: AgentConfig): string {
 	lines.push(`inheritProjectContext: ${config.inheritProjectContext ? "true" : "false"}`);
 	lines.push(`inheritSkills: ${config.inheritSkills ? "true" : "false"}`);
 	if (config.defaultContext) lines.push(`defaultContext: ${config.defaultContext}`);
+	if (config.runtime === "codex") lines.push("runtime: codex");
 
 	const skillsValue = joinComma(config.skills);
 	if (skillsValue) lines.push(`skills: ${skillsValue}`);

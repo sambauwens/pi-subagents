@@ -1,9 +1,12 @@
+import type { AgentRuntime } from "./codex-runtime.ts";
+
 export interface RunnerSubagentStep {
 	agent: string;
 	task: string;
 	cwd?: string;
 	model?: string;
 	modelCandidates?: string[];
+	runtime?: AgentRuntime;
 	tools?: string[];
 	extensions?: string[];
 	mcpDirectTools?: string[];

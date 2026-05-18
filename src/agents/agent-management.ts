@@ -20,6 +20,7 @@ import { serializeAgent } from "./agent-serializer.ts";
 import { serializeChain } from "./chain-serializer.ts";
 import { discoverAvailableSkills } from "./skills.ts";
 import type { Details } from "../shared/types.ts";
+import { normalizeAgentRuntime } from "../runs/shared/codex-runtime.ts";
 
 type ManagementAction = "list" | "get" | "create" | "update" | "delete";
 type ManagementScope = "user" | "project";
@@ -275,6 +276,11 @@ function applyAgentConfig(target: AgentConfig, cfg: Record<string, unknown>): st
 		else if (cfg.defaultContext === "fresh" || cfg.defaultContext === "fork") target.defaultContext = cfg.defaultContext;
 		else return "config.defaultContext must be 'fresh', 'fork', or false when provided.";
 	}
+	if (hasKey(cfg, "runtime")) {
+		if (cfg.runtime === false || cfg.runtime === "" || cfg.runtime === "pi") target.runtime = undefined;
+		else if (cfg.runtime === "codex") target.runtime = normalizeAgentRuntime(cfg.runtime);
+		else return "config.runtime must be 'pi', 'codex', or false when provided.";
+	}
 	if (hasKey(cfg, "output")) {
 		if (cfg.output === false || cfg.output === "") target.output = undefined;
 		else if (typeof cfg.output === "string") target.output = cfg.output;
@@ -352,6 +358,7 @@ function formatAgentDetail(agent: AgentConfig): string {
 		lines.push(`Package: ${agent.packageName}`);
 	}
 	if (agent.model) lines.push(`Model: ${agent.model}`);
+	if (agent.runtime === "codex") lines.push("Runtime: codex");
 	if (agent.fallbackModels?.length) lines.push(`Fallback models: ${agent.fallbackModels.join(", ")}`);
 	if (tools.length) lines.push(`Tools: ${tools.join(", ")}`);
 	if (agent.skills?.length) lines.push(`Skills: ${agent.skills.join(", ")}`);

@@ -40,6 +40,7 @@ import {
 	MAX_PARALLEL_CONCURRENCY,
 } from "../shared/parallel-utils.ts";
 import { buildPiArgs, cleanupTempDir } from "../shared/pi-args.ts";
+import { codexAssistantMessage, isCodexRuntime, runCodexExec, type CodexRuntimeEvent } from "../shared/codex-runtime.ts";
 import { formatModelAttemptNote, isRetryableModelFailure } from "../shared/model-fallback.ts";
 import { attachPostExitStdioGuard, trySignalChild } from "../../shared/post-exit-stdio-guard.ts";
 import { detectSubagentError, extractTextFromContent, extractToolArgsPreview, getFinalOutput } from "../../shared/utils.ts";
@@ -421,6 +422,101 @@ function runPiStreaming(
 	});
 }
 
+function formatCodexEventArgs(args: Record<string, unknown> | undefined): string {
+	if (!args || Object.keys(args).length === 0) return "";
+	return extractToolArgsPreview(args);
+}
+
+async function runCodexStreaming(
+	step: SubagentStep,
+	task: string,
+	cwd: string,
+	outputFile: string,
+	outputPath: string | undefined,
+	model: string | undefined,
+	childEventContext?: ChildEventContext,
+	registerInterrupt?: (interrupt: (() => void) | undefined) => void,
+	onChildEvent?: (event: ChildEvent) => void,
+): Promise<RunPiStreamingResult> {
+	const outputStream = fs.createWriteStream(outputFile, { flags: "w" });
+	const interruptController = new AbortController();
+	registerInterrupt?.(() => {
+		if (!interruptController.signal.aborted) interruptController.abort();
+	});
+	const writeOutputLine = (line: string) => {
+		if (!line.trim()) return;
+		outputStream.write(`${line}\n`);
+	};
+	const writeOutputText = (text: string) => {
+		for (const line of text.split("\n")) writeOutputLine(line);
+	};
+	const appendChildEvent = (event: Record<string, unknown>) => {
+		if (!childEventContext) return;
+		appendJsonl(childEventContext.eventsPath, JSON.stringify({
+			...event,
+			subagentSource: "child",
+			subagentRunId: childEventContext.runId,
+			subagentStepIndex: childEventContext.stepIndex,
+			subagentAgent: childEventContext.agent,
+			observedAt: Date.now(),
+		}));
+	};
+	const emitChildEvent = (event: ChildEvent) => {
+		appendChildEvent(event as Record<string, unknown>);
+		onChildEvent?.(event);
+	};
+	let emittedAssistantMessage = false;
+	const emitAssistantMessage = (text: string) => {
+		emittedAssistantMessage = true;
+		writeOutputText(text);
+		emitChildEvent({
+			type: "message_end",
+			message: codexAssistantMessage(text, model ?? "codex") as ChildMessage,
+		});
+	};
+	const handleEvent = (event: CodexRuntimeEvent) => {
+		if (event.type === "tool_start" && event.toolName) {
+			writeOutputLine(`${event.toolName}: ${formatCodexEventArgs(event.args) || "running"}`);
+			emitChildEvent({ type: "tool_execution_start", toolName: event.toolName, args: event.args });
+			return;
+		}
+		if (event.type === "tool_end" && event.toolName) {
+			emitChildEvent({ type: "tool_execution_end", toolName: event.toolName, args: event.args });
+			return;
+		}
+		if (event.type === "message" && typeof event.text === "string") {
+			emitAssistantMessage(event.text);
+		}
+	};
+	const codexResult = await runCodexExec({
+		agentName: step.agent,
+		systemPrompt: step.systemPrompt,
+		task,
+		cwd,
+		outputPath,
+		jsonlPath: `${outputFile}.jsonl`,
+		model,
+		interruptSignal: interruptController.signal,
+		onEvent: handleEvent,
+	});
+	if (!emittedAssistantMessage && codexResult.output.trim()) {
+		emitAssistantMessage(codexResult.output);
+	}
+	registerInterrupt?.(undefined);
+	outputStream.end();
+	return {
+		stderr: codexResult.stderr,
+		exitCode: codexResult.exitCode,
+		messages: codexResult.messages,
+		usage: codexResult.usage,
+		model: codexResult.model,
+		error: codexResult.error,
+		finalOutput: codexResult.output,
+		interrupted: codexResult.interrupted,
+		observedMutationAttempt: false,
+	};
+}
+
 function resolvePiPackageRootFallback(): string {
 	const root = resolveInstalledPiPackageRoot();
 	if (root) return root;
@@ -597,40 +693,57 @@ async function runSingleStep(
 	for (let index = 0; index < candidates.length; index++) {
 		const candidate = candidates[index];
 		const outputSnapshot = captureSingleOutputSnapshot(step.outputPath);
-		const { args, env, tempDir } = buildPiArgs({
-			baseArgs: ["--mode", "json", "-p"],
-			task,
-			sessionEnabled,
-			sessionDir,
-			sessionFile: step.sessionFile,
-			model: candidate,
-			inheritProjectContext: step.inheritProjectContext,
-			inheritSkills: step.inheritSkills,
-			tools: step.tools,
-			extensions: step.extensions,
-			systemPrompt: step.systemPrompt,
-			systemPromptMode: step.systemPromptMode,
-			mcpDirectTools: step.mcpDirectTools,
-			promptFileStem: step.agent,
-			intercomSessionName: ctx.childIntercomTarget,
-			orchestratorIntercomTarget: ctx.orchestratorIntercomTarget,
-			runId: ctx.id,
-			childAgentName: step.agent,
-			childIndex: ctx.flatIndex,
-		});
-		const run = await runPiStreaming(
-			args,
-			step.cwd ?? ctx.cwd,
-			ctx.outputFile,
-			env,
-			ctx.piPackageRoot,
-			ctx.piArgv1,
-			step.maxSubagentDepth,
-			{ eventsPath, runId: ctx.id, stepIndex: ctx.flatIndex, agent: step.agent },
-			ctx.registerInterrupt,
-			ctx.onChildEvent,
-		);
-		cleanupTempDir(tempDir);
+		const run = isCodexRuntime(step)
+			? await runCodexStreaming(
+				step,
+				task,
+				step.cwd ?? ctx.cwd,
+				ctx.outputFile,
+				step.outputPath,
+				candidate,
+				{ eventsPath, runId: ctx.id, stepIndex: ctx.flatIndex, agent: step.agent },
+				ctx.registerInterrupt,
+				ctx.onChildEvent,
+			)
+			: await (async () => {
+				const { args, env, tempDir } = buildPiArgs({
+					baseArgs: ["--mode", "json", "-p"],
+					task,
+					sessionEnabled,
+					sessionDir,
+					sessionFile: step.sessionFile,
+					model: candidate,
+					inheritProjectContext: step.inheritProjectContext,
+					inheritSkills: step.inheritSkills,
+					tools: step.tools,
+					extensions: step.extensions,
+					systemPrompt: step.systemPrompt,
+					systemPromptMode: step.systemPromptMode,
+					mcpDirectTools: step.mcpDirectTools,
+					promptFileStem: step.agent,
+					intercomSessionName: ctx.childIntercomTarget,
+					orchestratorIntercomTarget: ctx.orchestratorIntercomTarget,
+					runId: ctx.id,
+					childAgentName: step.agent,
+					childIndex: ctx.flatIndex,
+				});
+				try {
+					return await runPiStreaming(
+						args,
+						step.cwd ?? ctx.cwd,
+						ctx.outputFile,
+						env,
+						ctx.piPackageRoot,
+						ctx.piArgv1,
+						step.maxSubagentDepth,
+						{ eventsPath, runId: ctx.id, stepIndex: ctx.flatIndex, agent: step.agent },
+						ctx.registerInterrupt,
+						ctx.onChildEvent,
+					);
+				} finally {
+					cleanupTempDir(tempDir);
+				}
+			})();
 
 		const hiddenError = run.exitCode === 0 && !run.error ? detectSubagentError(run.messages) : null;
 		const completionGuard = run.exitCode === 0 && !run.error && !hiddenError?.hasError
@@ -657,8 +770,11 @@ async function runSingleStep(
 					? `${hiddenError.errorType} failed (exit ${effectiveExitCode}): ${hiddenError.details}`
 					: `${hiddenError.errorType} failed with exit code ${effectiveExitCode}`
 				: run.error || (run.exitCode !== 0 && run.stderr.trim() ? run.stderr.trim() : undefined));
+		const reportedModel = isCodexRuntime(step)
+			? run.model ?? candidate ?? step.model ?? "codex"
+			: candidate ?? run.model ?? step.model ?? "default";
 		const attempt: ModelAttempt = {
-			model: candidate ?? run.model ?? step.model ?? "default",
+			model: reportedModel,
 			success: effectiveExitCode === 0 && !error,
 			exitCode: effectiveExitCode,
 			error,
@@ -668,7 +784,7 @@ async function runSingleStep(
 		if (candidate) attemptedModels.push(candidate);
 		completionGuardTriggeredFinal = completionGuardTriggered;
 		finalOutputSnapshot = outputSnapshot;
-		finalResult = { ...run, exitCode: effectiveExitCode, model: candidate ?? run.model, error };
+		finalResult = { ...run, exitCode: effectiveExitCode, model: reportedModel, error };
 		if (attempt.success || completionGuardTriggered) break;
 		if (!isRetryableModelFailure(error) || index === candidates.length - 1) break;
 		attemptNotes.push(formatModelAttemptNote(attempt, candidates[index + 1]));

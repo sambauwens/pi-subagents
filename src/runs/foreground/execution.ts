@@ -46,6 +46,7 @@ import { getPiSpawnCommand } from "../shared/pi-spawn.ts";
 import { createJsonlWriter } from "../../shared/jsonl-writer.ts";
 import { attachPostExitStdioGuard, trySignalChild } from "../../shared/post-exit-stdio-guard.ts";
 import { applyThinkingSuffix, buildPiArgs, cleanupTempDir } from "../shared/pi-args.ts";
+import { isCodexRuntime, runCodexExec, type CodexRuntimeEvent } from "../shared/codex-runtime.ts";
 import { captureSingleOutputSnapshot, formatSavedOutputReference, resolveSingleOutput, validateFileOnlyOutputMode, type SingleOutputSnapshot } from "../shared/single-output.ts";
 import {
 	buildModelCandidates,
@@ -118,6 +119,144 @@ function snapshotResult(result: SingleResult, progress: AgentProgress): SingleRe
 	};
 }
 
+function formatCodexEventArgs(args: Record<string, unknown> | undefined): string {
+	if (!args || Object.keys(args).length === 0) return "";
+	return extractToolArgsPreview(args);
+}
+
+async function runCodexSingleAttempt(
+	runtimeCwd: string,
+	agent: AgentConfig,
+	task: string,
+	model: string | undefined,
+	options: RunSyncOptions,
+	shared: {
+		systemPrompt: string;
+		resolvedSkillNames?: string[];
+		skillsWarning?: string;
+		jsonlPath?: string;
+		artifactPaths?: ArtifactPaths;
+		attemptNotes: string[];
+		outputSnapshot?: SingleOutputSnapshot;
+	},
+): Promise<SingleResult> {
+	const result: SingleResult = {
+		agent: agent.name,
+		task,
+		exitCode: 0,
+		messages: [],
+		usage: emptyUsage(),
+		model: model ?? agent.model ?? "codex",
+		artifactPaths: shared.artifactPaths,
+		skills: shared.resolvedSkillNames,
+		skillsWarning: shared.skillsWarning,
+	};
+	const startTime = Date.now();
+	const progress: AgentProgress = {
+		index: options.index ?? 0,
+		agent: agent.name,
+		status: "running",
+		task,
+		skills: shared.resolvedSkillNames,
+		recentTools: [],
+		recentOutput: [...shared.attemptNotes],
+		toolCount: 0,
+		tokens: 0,
+		durationMs: 0,
+		lastActivityAt: startTime,
+	};
+	result.progress = progress;
+	const emitUpdate = (text: string) => {
+		if (!options.onUpdate) return;
+		progress.durationMs = Date.now() - startTime;
+		const progressSnapshot = snapshotProgress(progress);
+		options.onUpdate({
+			content: [{ type: "text", text }],
+			details: {
+				mode: "single",
+				results: [snapshotResult(result, progressSnapshot)],
+				progress: [progressSnapshot],
+			},
+		});
+	};
+	const handleCodexEvent = (event: CodexRuntimeEvent) => {
+		const now = Date.now();
+		progress.lastActivityAt = now;
+		progress.durationMs = now - startTime;
+		if (event.type === "tool_start" && event.toolName) {
+			progress.toolCount++;
+			progress.currentTool = event.toolName;
+			progress.currentToolArgs = formatCodexEventArgs(event.args);
+			progress.currentToolStartedAt = now;
+			emitUpdate(`${event.toolName}: ${progress.currentToolArgs || "running"}`);
+			return;
+		}
+		if (event.type === "tool_end" && event.toolName) {
+			progress.recentTools.push({
+				tool: event.toolName,
+				args: formatCodexEventArgs(event.args),
+				endMs: now,
+			});
+			progress.currentTool = undefined;
+			progress.currentToolArgs = undefined;
+			progress.currentToolStartedAt = undefined;
+			emitUpdate("Codex research running...");
+			return;
+		}
+		if (event.type === "message" && typeof event.text === "string") {
+			appendRecentOutput(progress, event.text.split("\n").slice(-10));
+			emitUpdate(event.text);
+		}
+	};
+	const codex = await runCodexExec({
+		agentName: agent.name,
+		systemPrompt: shared.systemPrompt,
+		task,
+		cwd: options.cwd ?? runtimeCwd,
+		outputPath: options.outputPath,
+		jsonlPath: shared.jsonlPath,
+		model,
+		signal: options.signal,
+		interruptSignal: options.interruptSignal,
+		onEvent: handleCodexEvent,
+	});
+	result.exitCode = codex.exitCode ?? 1;
+	result.messages = codex.messages;
+	result.usage = codex.usage;
+	result.model = codex.model;
+	result.error = codex.error;
+	result.interrupted = codex.interrupted;
+	progress.status = result.exitCode === 0 && !result.error ? "completed" : "failed";
+	progress.durationMs = Date.now() - startTime;
+	progress.turnCount = codex.usage.turns;
+	progress.tokens = codex.usage.input + codex.usage.output;
+	if (result.error) progress.error = result.error;
+	result.progressSummary = {
+		toolCount: progress.toolCount,
+		tokens: progress.tokens,
+		durationMs: progress.durationMs,
+	};
+	let fullOutput = codex.output;
+	if (options.outputPath && result.exitCode === 0) {
+		const resolvedOutput = resolveSingleOutput(options.outputPath, fullOutput, shared.outputSnapshot);
+		fullOutput = resolvedOutput.fullOutput;
+		result.savedOutputPath = resolvedOutput.savedPath;
+		result.outputSaveError = resolvedOutput.saveError;
+		if (resolvedOutput.savedPath) {
+			result.outputReference = formatSavedOutputReference(resolvedOutput.savedPath, fullOutput);
+		}
+	}
+	artifactOutputByResult.set(result, fullOutput);
+	result.outputMode = options.outputMode ?? "inline";
+	result.finalOutput = options.outputMode === "file-only" && result.savedOutputPath && result.outputReference
+		? result.outputReference.message
+		: fullOutput;
+	if (options.onUpdate) {
+		emitUpdate(result.finalOutput || result.error || "(no output)");
+	}
+	return result;
+}
+
 async function runSingleAttempt(
 	runtimeCwd: string,
 	agent: AgentConfig,
@@ -135,6 +274,10 @@ async function runSingleAttempt(
 		outputSnapshot?: SingleOutputSnapshot;
 	},
 ): Promise<SingleResult> {
+	if (isCodexRuntime(agent)) {
+		return runCodexSingleAttempt(runtimeCwd, agent, task, model, options, shared);
+	}
+
 	const modelArg = applyThinkingSuffix(model, agent.thinking);
 	const { args, env: sharedEnv, tempDir } = buildPiArgs({
 		baseArgs: ["--mode", "json", "-p"],
@@ -815,8 +958,11 @@ export async function runSync(
 		totalToolCount += result.progressSummary?.toolCount ?? 0;
 		totalDurationMs += result.progressSummary?.durationMs ?? 0;
 		const attemptSucceeded = result.exitCode === 0 && !result.error;
+		const reportedModel = isCodexRuntime(agent)
+			? result.model ?? candidate ?? agent.model ?? "codex"
+			: candidate ?? result.model ?? agent.model ?? "default";
 		const attempt: ModelAttempt = {
-			model: candidate ?? result.model ?? agent.model ?? "default",
+			model: reportedModel,
 			success: attemptSucceeded,
 			exitCode: result.exitCode,
 			error: result.error,
